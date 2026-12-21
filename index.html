@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Hiệu ứng cử chỉ tay</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#top{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 10px) 12px 10px;text-align:center;font-weight:700;font-size:1.05rem;text-shadow:0 1px 6px #000}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:10px 12px calc(env(safe-area-inset-bottom,0px) + 12px);display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+button{font:inherit;font-weight:700;min-height:46px;padding:0 16px;border-radius:12px;border:1px solid #fff5;background:#000a;color:#fff;cursor:pointer}
+button:focus-visible{outline:3px solid #7c9bff}
+#go{background:#2f5bea;border-color:transparent}
+#tbl{position:fixed;inset:0;background:#000e;overflow:auto;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px 90px;z-index:5}
+#tbl[hidden],#go[hidden]{display:none}
+table{border-collapse:collapse;width:100%;max-width:520px;margin:0 auto;font-size:.95rem}
+td,th{padding:9px 8px;border-bottom:1px solid #fff3;text-align:left}
+td:first-child{width:34px;color:#aaa}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<video id="vid" playsinline muted hidden></video>
+<div id="top"><span id="gname">Bấm “Bật camera” để bắt đầu</span></div>
+<div id="bar"><button id="go">Bật camera</button><button id="fl">Đổi camera</button><button id="tb">Bảng hiệu ứng</button></div>
+<div id="tbl" hidden><table id="tt"><tr><th>#</th><th>Cử chỉ</th><th>Hiệu ứng</th></tr></table></div>
+<script>
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/';
+const G={open:['✋','Xòe bàn tay','Vòng sáng tỏa ra'],fist:['✊','Nắm tay','Pháo hoa nổ'],v:['✌️','Chữ V','Bong bóng bay lên'],thumb:['👍','Ngón cái giơ lên','Pháo giấy rơi'],point:['☝️','Một ngón chỉ lên','Tia sét'],ok:['👌','OK','Ngôi sao lấp lánh'],rock:['🤟','Rock','Đèn disco'],shaka:['🤙','Shaka','Sóng nước'],gun:['👉','Súng ngón tay','Đạn sáng bắn ra'],pinch:['🤏','Chụm hai ngón','Hạt sáng hút vào'],wave:['👋','Vẫy tay','Bướm và hoa bay'],three:['3️⃣','Ba ngón (trỏ, giữa, áp út)','Sao băng'],four:['4️⃣','Bốn ngón (khép ngón cái)','Tuyết rơi'],pinky:['🔸','Chỉ ngón út','Tim nhỏ bay lên']};
+Object.keys(G).forEach((k,i)=>{const r=document.getElementById('tt').insertRow();r.innerHTML='<td>'+(i+1)+'</td><td>'+G[k][0]+' '+G[k][1]+'</td><td>'+G[k][2]+'</td>'});
+const cv=document.getElementById('cv'),cx=cv.getContext('2d'),vid=document.getElementById('vid'),gname=document.getElementById('gname'),go=document.getElementById('go'),tbl=document.getElementById('tbl');
+window.addEventListener('error',e=>{gname.textContent='Lỗi: '+e.message});
+const rs=()=>{cv.width=innerWidth;cv.height=innerHeight};rs();addEventListener('resize',rs);
+let facing='user',stream=null,hands=null,fr=0,act=null,cand=null,cnt=0,hx=[],ps=[],lp=0;
+const R=(a,b)=>a+Math.random()*(b-a);
+const add=o=>{const q=Object.assign({x:0,y:0,vx:0,vy:0,g:0,life:40,s:6,c:'#fff',t:'dot',r:0},o);q.max=q.life;ps.push(q)};
+const ring=(p,c,m)=>add({x:p[0],y:p[1],t:'ring',r:20,vr:m/40,life:40,c});
+const burst=p=>{const c='hsl('+R(0,360)+',100%,60%)';for(let i=0;i<28;i++){const a=i/28*6.283,v=R(3,8);add({x:p[0],y:p[1],vx:Math.cos(a)*v,vy:Math.sin(a)*v,g:.12,life:R(30,50),s:R(3,5),c})}};
+const bub=p=>add({x:p[0]+R(-60,60),y:p[1],vx:R(-.5,.5),vy:R(-3,-1.2),life:90,s:R(10,26),t:'bub',c:'#9be7ff'});
+const conf=()=>add({x:R(0,cv.width),y:-10,vx:R(-1,1),vy:R(3,6),g:.03,life:150,s:R(6,11),t:'rect',c:'hsl('+R(0,360)+',90%,60%)',rot:R(0,6)});
+const star=p=>add({x:p[0]+R(-90,90),y:p[1]+R(-90,90),vy:R(-1,0),life:40,s:R(16,30),t:'ch',c:['✨','⭐','🌟'][Math.random()*3|0]});
+const bullet=(a,b)=>{const dx=a[0]-b[0],dy=a[1]-b[1],l=Math.hypot(dx,dy)||1;add({x:a[0],y:a[1],vx:dx/l*18,vy:dy/l*18,life:45,s:7,c:'#ffe066',t:'glow'})};
+const suck=p=>{const a=R(0,6.283),d=R(80,170);add({x:p[0]+Math.cos(a)*d,y:p[1]+Math.sin(a)*d,tx:p[0],ty:p[1],life:25,s:5,c:'#a78bfa',t:'pull'})};
+const fly=p=>add({x:p[0],y:p[1],vx:R(-3,3),vy:R(-4,-1),g:-.02,life:70,s:R(20,32),t:'ch',c:['🦋','🌸','🌺','🦋'][Math.random()*4|0]});
+const meteor=()=>{if(fr%6)return;add({x:R(cv.width*.3,cv.width*1.1),y:-20,vx:-9,vy:9,life:60,s:4,c:'#fff',t:'trail'})};
+const snow=()=>add({x:R(0,cv.width),y:-10,vx:R(-.6,.6),vy:R(1.5,3.5),life:200,s:R(2,5),c:'#fff'});
+const heart=p=>add({x:p[0],y:p[1],vx:R(-1,1),vy:R(-3,-1.5),life:60,s:R(16,26),t:'ch',c:'💗'});
+function drawP(){for(let i=ps.length-1;i>=0;i--){const q=ps[i];q.life--;if(q.life<=0){ps.splice(i,1);continue}
+if(q.t==='pull'){q.x+=(q.tx-q.x)*.15;q.y+=(q.ty-q.y)*.15}else{q.x+=q.vx;q.y+=q.vy;q.vy+=q.g}
+if(q.t==='ring')q.r+=q.vr;
+cx.globalAlpha=Math.max(0,q.life/q.max);cx.fillStyle=cx.strokeStyle=q.c;
+if(q.t==='ring'){cx.lineWidth=4;cx.beginPath();cx.arc(q.x,q.y,q.r,0,7);cx.stroke()}
+else if(q.t==='bub'){cx.lineWidth=2;cx.beginPath();cx.arc(q.x,q.y,q.s,0,7);cx.stroke()}
+else if(q.t==='rect'){cx.save();cx.translate(q.x,q.y);cx.rotate(q.rot+=.1);cx.fillRect(-q.s/2,-q.s/4,q.s,q.s/2);cx.restore()}
+else if(q.t==='ch'){cx.font=q.s+'px serif';cx.textAlign='center';cx.fillText(q.c,q.x,q.y)}
+else if(q.t==='trail'){cx.lineWidth=q.s;cx.beginPath();cx.moveTo(q.x,q.y);cx.lineTo(q.x+60,q.y-60);cx.stroke()}
+else if(q.t==='glow'){cx.shadowColor=q.c;cx.shadowBlur=18;cx.beginPath();cx.arc(q.x,q.y,q.s,0,7);cx.fill();cx.shadowBlur=0}
+else{cx.beginPath();cx.arc(q.x,q.y,q.s,0,7);cx.fill()}}
+cx.globalAlpha=1}
+function bolt(a){cx.strokeStyle='#cfe8ff';cx.lineWidth=3;cx.shadowColor='#7cc4ff';cx.shadowBlur=20;cx.beginPath();let x=a[0],y=a[1];cx.moveTo(x,y);const n=9,dy=y/n;for(let i=0;i<n;i++){y-=dy;x+=R(-28,28);cx.lineTo(x,y)}cx.stroke();cx.shadowBlur=0}
+function classify(L){const d=(a,b)=>Math.hypot(L[a].x-L[b].x,L[a].y-L[b].y),ps=d(0,9)||1e-6;
+const ext=(t,p)=>d(t,0)>d(p,0)*1.12,i=ext(8,6),m=ext(12,10),r=ext(16,14),p=ext(20,18),t=d(4,17)>d(3,17)*1.1&&d(4,5)>ps*.45,n=i+m+r+p;
+if(d(4,8)/ps<.28)return(m&&r&&p)?'ok':'pinch';
+if(t&&n===4)return'open';if(!t&&n===4)return'four';
+if(!t&&n===0)return'fist';
+if(!t&&i&&m&&!r&&!p)return'v';if(!t&&i&&!m&&!r&&!p)return'point';
+if(!t&&i&&m&&r&&!p)return'three';if(!t&&!i&&!m&&!r&&p)return'pinky';
+if(t&&n===0&&L[4].y<L[0].y-ps*.3)return'thumb';
+if(t&&i&&!m&&!r&&p)return'rock';if(t&&!i&&!m&&!r&&p)return'shaka';if(t&&i&&!m&&!r&&!p)return'gun';
+return null}
+function skel(P){const T=[4,8,12,16,20];cx.lineWidth=3;cx.strokeStyle='#2dc653';cx.shadowColor='#2dc653';cx.shadowBlur=8;
+if(typeof HAND_CONNECTIONS!=='undefined')HAND_CONNECTIONS.forEach(([a,b])=>{const A=P(a),B=P(b);cx.beginPath();cx.moveTo(A[0],A[1]);cx.lineTo(B[0],B[1]);cx.stroke()});
+cx.shadowBlur=0;for(let i=0;i<21;i++){const p=P(i),t=T.includes(i);cx.fillStyle=t?'#ffd60a':'#e5383b';cx.beginPath();cx.arc(p[0],p[1],t?7:4,0,7);cx.fill()}}
+function frame(r){const W=cv.width,Hh=cv.height,vw=r.image.width||vid.videoWidth,vh=r.image.height||vid.videoHeight,s=Math.max(W/vw,Hh/vh),dw=vw*s,dh=vh*s,ox=(W-dw)/2,oy=(Hh-dh)/2,mir=facing==='user';
+cx.save();if(mir){cx.translate(W,0);cx.scale(-1,1)}cx.drawImage(r.image,ox,oy,dw,dh);cx.restore();
+const L=r.multiHandLandmarks&&r.multiHandLandmarks[0];fr++;
+const P=i=>[(mir?1-L[i].x:L[i].x)*dw+ox,L[i].y*dh+oy],mid=(a,b)=>{const A=P(a),B=P(b);return[(A[0]+B[0])/2,(A[1]+B[1])/2]};
+if(L){skel(P);let g=classify(L);const pc=[0,5,9,13,17].reduce((a,i)=>{const p=P(i);return[a[0]+p[0]/5,a[1]+p[1]/5]},[0,0]);
+if(g==='open'||g==='four'){hx.push(pc[0]);if(hx.length>24)hx.shift();let rv=0,ld=0;for(let i=1;i<hx.length;i++){const d=hx[i]-hx[i-1];if(Math.abs(d)>5){if(ld&&Math.sign(d)!==ld)rv++;ld=Math.sign(d)}}if(rv>=3)g='wave'}else hx=[];
+if(g===cand)cnt++;else{cand=g;cnt=1}if(cnt>=3)act=cand;
+switch(act){case'open':if(fr%10==0)ring(pc,'#ffd60a',170);break;
+case'fist':if(fr%14==0)burst(pc);break;
+case'v':if(fr%4==0)bub(P(8));break;
+case'thumb':for(let k=0;k<3;k++)conf();break;
+case'ok':if(fr%2==0)star(mid(4,8));break;
+case'shaka':if(fr%12==0)ring(pc,'#38bdf8',220);break;
+case'gun':if(fr%9==0)bullet(P(8),P(5));break;
+case'pinch':suck(mid(4,8));suck(mid(4,8));break;
+case'wave':if(fr%3==0)fly(pc);break;
+case'three':meteor();break;
+case'four':snow();snow();break;
+case'pinky':if(fr%5==0)heart(P(20));break}
+if(act==='rock'){cx.globalAlpha=.22;cx.fillStyle='hsl('+(fr*14%360)+',100%,55%)';cx.fillRect(0,0,W,Hh);cx.globalAlpha=1}
+drawP();if(act==='point')bolt(P(8))}
+else{cand=null;cnt=0;act=null;hx=[];drawP()}
+if(!L&&fr%2==0){cx.fillStyle='#fff';cx.globalAlpha=.8;cx.font='15px sans-serif';cx.textAlign='center';cx.fillText('Giữ bàn tay cách camera khoảng 30–50 cm, đủ sáng',W/2,Hh-90);cx.globalAlpha=1}
+gname.textContent=act?G[act][0]+' '+G[act][1]+' → '+G[act][2]:'Đưa bàn tay ra trước camera'}
+async function start(){try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}});vid.srcObject=stream;await vid.play()}
+catch(e){stream=null;gname.textContent='Không mở được camera ('+(e&&e.name||'lỗi')+'). Hãy mở bằng địa chỉ https và cho phép camera.';return}
+if(typeof Hands==='undefined'){gname.textContent='Chưa tải được AI nhận dạng tay. Kiểm tra mạng.';return}
+gname.textContent='Đang tải AI nhận dạng tay (lần đầu khoảng 10 giây)...';go.hidden=true;
+if(!hands){hands=new Hands({locateFile:f=>CDN+f});hands.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.4,minTrackingConfidence:.4});hands.onResults(frame)}
+const id=++lp;(async function f(){if(id!==lp||!stream)return;try{if(vid.readyState>=2)await hands.send({image:vid})}catch(e){}requestAnimationFrame(f)})()}
+go.onclick=start;
+document.getElementById('fl').onclick=()=>{facing=facing==='user'?'environment':'user';if(stream){lp++;stream.getTracks().forEach(t=>t.stop());stream=null;start()}};
+document.getElementById('tb').onclick=()=>{tbl.hidden=!tbl.hidden;document.getElementById('tb').textContent=tbl.hidden?'Bảng hiệu ứng':'Đóng bảng'};
+</script>
+</body>
+</html>
